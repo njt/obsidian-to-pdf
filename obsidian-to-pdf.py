@@ -18,9 +18,9 @@ Table styles (--tables, default bare):
   zebra  Bare rules plus subtle shading on alternate body rows.
 
 Engine selection (--engine auto, the default):
-  1. If xelatex is on PATH, use LaTeX (xelatex). Best Unicode support.
-  2. Else if pdflatex is on PATH, use LaTeX (pdflatex).
-  3. Else if typst is on PATH (and pandoc >= 3.1.7), use Typst.
+  1. If typst is on PATH and pandoc >= 3.1.7, use Typst. Best emoji support.
+  2. Else if xelatex is on PATH, use LaTeX (xelatex).
+  3. Else if pdflatex is on PATH, use LaTeX (pdflatex).
   4. Otherwise, error with install suggestions.
 
 Typst output uses the bundled EB Garamond font (fonts/eb-garamond/) and an
@@ -32,7 +32,7 @@ Resolves Obsidian wikilinks:
   ![[file.pdf#page=N]]        → extracted PDF page as image
   ![[file.pdf#page=N|caption]]→ extracted PDF page as image with caption
 
-Requires: pip3 install pymupdf
+Optional: pip3 install pymupdf   (only needed for ![[file.pdf#page=N]] embeds)
 System deps: pandoc, plus one of: xelatex/pdflatex (brew install --cask mactex)
              or typst (brew install typst)
 """
@@ -45,8 +45,97 @@ import shutil
 import subprocess
 import tempfile
 
-# PDF page extraction
-import fitz  # pymupdf
+try:
+    import fitz  # pymupdf — only needed for ![[file.pdf#page=N]] embeds
+except ImportError:
+    fitz = None
+
+# Fonts we will look for, best first, to render emoji as glyphs rather than
+# substituting text for them. Queried through fontconfig (fc-list).
+EMOJI_FONTS = ["Noto Emoji", "Noto Sans Symbols 2"]
+
+# Fallback spellings for when no emoji font covers a character. Callout icons
+# come from resolve_callouts(), so most documents hit this path.
+EMOJI_TO_TEXT = {
+    '✅': '[Y]', '❌': '[X]', '⚠': '[!]', '❗': '[!]', '❓': '[?]',
+    'ℹ': '[i]', '≥': '>=',
+    '📝': '[note]', '📋': '[summary]', '🔲': '[ ]', '💡': '[tip]',
+    '🔴': '[!!]', '🐛': '[bug]', '📖': '[ex]', '💬': '[quote]',
+}
+
+
+def find_emoji_font():
+    """Return the name of the best available emoji font, or None."""
+    for name in EMOJI_FONTS:
+        try:
+            result = subprocess.run(
+                ['fc-list', name], capture_output=True, text=True, timeout=5,
+            )
+            if result.stdout.strip():
+                return name
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+def font_charset(font_name):
+    """Return the set of codepoints a font covers, queried via fc-query."""
+    try:
+        path_result = subprocess.run(
+            ['fc-match', '--format=%{file}', font_name],
+            capture_output=True, text=True, timeout=5,
+        )
+        font_path = path_result.stdout.strip()
+        if not font_path:
+            return set()
+        result = subprocess.run(
+            ['fc-query', '--format=%{charset}', font_path],
+            capture_output=True, text=True, timeout=5,
+        )
+        cps = set()
+        for part in result.stdout.split():
+            part = part.strip()
+            if not part:
+                continue
+            if '-' in part:
+                lo, hi = part.split('-', 1)
+                for c in range(int(lo, 16), int(hi, 16) + 1):
+                    cps.add(c)
+            else:
+                try:
+                    cps.add(int(part, 16))
+                except ValueError:
+                    pass
+        return cps
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return set()
+
+
+def substitute_emoji(text, font_covered=None, latex_wrap=False):
+    """Replace emoji with text. Characters in font_covered are kept or LaTeX-wrapped."""
+    text = text.replace('️', '')
+    if font_covered is None:
+        font_covered = set()
+    for char, replacement in EMOJI_TO_TEXT.items():
+        if char in font_covered:
+            if latex_wrap:
+                text = text.replace(char, r'\textfallback{' + char + '}')
+            continue
+        text = text.replace(char, replacement)
+    return text
+
+
+def latex_font_fallback_header(font_name):
+    """Declare \\textfallback{...}, which typesets its argument in font_name.
+
+    Needs fontspec, so this is only usable under xelatex (or lualatex).
+    """
+    return (
+        r'\newfontfamily\fallbackfont{' + font_name + r'}[Scale=MatchLowercase]'
+        '\n'
+        r'\DeclareTextFontCommand{\textfallback}{\fallbackfont}'
+        '\n'
+    )
 
 
 def find_file_in_vault(filename, vault_root):
@@ -61,6 +150,10 @@ def find_file_in_vault(filename, vault_root):
 
 def extract_pdf_page(pdf_path, page_num, temp_dir, dpi=250):
     """Extract a page from a PDF as a PNG image, return path to the PNG."""
+    if fitz is None:
+        print(f"  ERROR: ![[{os.path.basename(pdf_path)}#page={page_num}]] requires pymupdf.")
+        print(f"         Install with: pip3 install pymupdf")
+        return None
     try:
         doc = fitz.open(pdf_path)
         if page_num < 1 or page_num > len(doc):
@@ -215,11 +308,15 @@ def find_tool(names):
     return None
 
 
-def detect_engine(engine_arg):
+def detect_engine(engine_arg, typst_supported=True):
     """Detect which PDF engine to use.
 
     Args:
         engine_arg: One of 'auto', 'latex', 'typst'.
+        typst_supported: Whether the available pandoc is new enough to emit
+            Typst (>= 3.1.7). Only consulted for 'auto'; an explicit
+            '--engine typst' is checked separately so the user gets a hard
+            error rather than a silent fall back to LaTeX.
 
     Returns:
         Tuple of (engine_type, engine_name) where engine_type is 'latex' or
@@ -245,19 +342,61 @@ def detect_engine(engine_arg):
             sys.exit(1)
         return "typst", "typst"
 
-    # auto: try LaTeX first, then Typst
+    # auto: try Typst first (best emoji coverage), then LaTeX
+    typst_path = shutil.which("typst")
+    if typst_path and typst_supported:
+        return "typst", "typst"
+
     latex_path = find_tool(["xelatex", "pdflatex"])
     if latex_path:
         return "latex", os.path.basename(latex_path)
 
-    typst_path = shutil.which("typst")
     if typst_path:
-        return "typst", "typst"
+        # Typst is installed but this pandoc cannot drive it, and there is no
+        # LaTeX to fall back to.
+        print("ERROR: typst found, but Typst output requires pandoc >= 3.1.7.")
+        print("  Update with:          brew install pandoc")
+        print("  Or install LaTeX:     brew install --cask mactex")
+        sys.exit(1)
 
-    print("ERROR: No PDF engine found (looked for xelatex, pdflatex, typst).")
+    print("ERROR: No PDF engine found (looked for typst, xelatex, pdflatex).")
     print("  Easy option:         brew install typst")
     print("  Full-featured option: brew install --cask mactex")
     sys.exit(1)
+
+
+TYPST_MIN_PANDOC = (3, 1, 7)
+
+
+def pandoc_version(pandoc_path="pandoc"):
+    """Return pandoc's version as a tuple, or None if it cannot be determined."""
+    try:
+        result = subprocess.run(
+            [pandoc_path, "--version"], capture_output=True, text=True
+        )
+    except OSError:
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    first_line = result.stdout.splitlines()[0]  # e.g. "pandoc 3.5.0"
+    version_str = first_line.split()[-1]
+    try:
+        # Strip non-numeric suffixes like "-rc1" from version components
+        return tuple(
+            int(re.match(r'(\d+)', x).group(1)) for x in version_str.split(".")
+        )
+    except (AttributeError, ValueError):
+        return None
+
+
+def pandoc_supports_typst(pandoc_path="pandoc"):
+    """Return True if pandoc is new enough to emit Typst. Never exits.
+
+    Used by auto-detection, which should quietly prefer LaTeX rather than
+    fail when pandoc is too old.
+    """
+    version = pandoc_version(pandoc_path)
+    return version is not None and version >= TYPST_MIN_PANDOC
 
 
 def check_pandoc_version_for_typst(pandoc_path="pandoc"):
@@ -269,20 +408,15 @@ def check_pandoc_version_for_typst(pandoc_path="pandoc"):
     Raises:
         SystemExit: If pandoc version is too old.
     """
-    result = subprocess.run(
-        [pandoc_path, "--version"], capture_output=True, text=True
-    )
-    if result.returncode != 0 or not result.stdout.strip():
+    version = pandoc_version(pandoc_path)
+    if version is None:
         print("ERROR: Could not determine pandoc version.")
         print("  Install or update with: brew install pandoc")
         sys.exit(1)
-    first_line = result.stdout.splitlines()[0]  # e.g. "pandoc 3.5.0"
-    version_str = first_line.split()[-1]
-    # Strip non-numeric suffixes like "-rc1" from version components
-    parts = [int(re.match(r'(\d+)', x).group(1)) for x in version_str.split(".")]
-    if tuple(parts) < (3, 1, 7):
+    if version < TYPST_MIN_PANDOC:
+        found = ".".join(str(p) for p in version)
         print(
-            f"ERROR: Typst output requires pandoc >= 3.1.7 (found {version_str})."
+            f"ERROR: Typst output requires pandoc >= 3.1.7 (found {found})."
         )
         print("  Update with: brew install pandoc")
         sys.exit(1)
@@ -439,7 +573,7 @@ TYPST_TEMPLATE = r"""// OUP-inspired Typst template for obsidian-to-pdf
 )
 
 #set text(
-  font: ("EB Garamond", "Noto Sans Symbols2"),
+  font: ("EB Garamond", "Noto Emoji", "Noto Sans Symbols2"),
   size: 12pt,
   lang: "en",
 )
@@ -663,7 +797,7 @@ def parse_args(argv=None):
         "--engine",
         choices=["typst", "latex", "auto"],
         default="auto",
-        help="PDF engine to use (default: auto — tries LaTeX first, then Typst).",
+        help="PDF engine to use (default: auto — tries Typst first, then LaTeX).",
     )
     parser.add_argument(
         "--tables",
@@ -696,11 +830,14 @@ def main():
         print("ERROR: pandoc not found. Install with: brew install pandoc")
         sys.exit(1)
 
-    # Detect engine
-    engine, engine_name = detect_engine(args.engine)
+    # Detect engine. Auto-detection needs to know whether this pandoc can
+    # drive Typst so it can fall back to LaTeX instead of failing.
+    engine, engine_name = detect_engine(
+        args.engine, typst_supported=pandoc_supports_typst(pandoc)
+    )
 
-    # If Typst, check pandoc version
-    if engine == "typst":
+    # An explicitly requested Typst run should fail loudly, not fall back
+    if engine == "typst" and args.engine == "typst":
         check_pandoc_version_for_typst(pandoc)
 
     reason = "auto-detected" if args.engine == "auto" else "explicitly selected"
@@ -733,6 +870,25 @@ def main():
         # Ensure blank lines before lists for proper pandoc parsing
         md_text = ensure_list_spacing(md_text)
 
+        # Handle emoji/symbol font compatibility. Typst can use a fallback
+        # font directly; LaTeX only can under xelatex, which has fontspec.
+        emoji_font = find_emoji_font()
+        use_font_fallback = bool(emoji_font) and (
+            engine == "typst" or (engine == "latex" and engine_name == "xelatex")
+        )
+        if use_font_fallback:
+            charset = font_charset(emoji_font)
+            font_covered = {c for c in EMOJI_TO_TEXT if ord(c) in charset}
+            md_text = substitute_emoji(
+                md_text, font_covered=font_covered, latex_wrap=(engine == "latex"),
+            )
+            covered = len(font_covered)
+            total = len(EMOJI_TO_TEXT)
+            print(f"  Using {emoji_font} for emoji ({covered}/{total} characters)")
+        else:
+            md_text = substitute_emoji(md_text)
+            print("  Substituting emoji with text (install Noto Emoji for native rendering)")
+
         # Write processed markdown to a temp file
         md_path = os.path.join(temp_dir, "input.md")
         with open(md_path, 'w', encoding='utf-8') as f:
@@ -753,8 +909,11 @@ def main():
         else:
             # Write LaTeX header-includes to a temp file
             header_path = os.path.join(temp_dir, "header.tex")
+            header_content = latex_header(args.tables)
+            if use_font_fallback:
+                header_content += latex_font_fallback_header(emoji_font)
             with open(header_path, 'w') as f:
-                f.write(latex_header(args.tables))
+                f.write(header_content)
             # Restyling a longtable means rewriting it, which needs a filter
             filter_path = None
             if args.tables != "bare":

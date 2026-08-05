@@ -28,8 +28,8 @@ Output: `My Note.pdf` in the same directory.
 
 By default (`--engine auto`), the script auto-detects the best available engine:
 
-1. **LaTeX** (xelatex, then pdflatex) — preferred when installed, best Unicode support
-2. **Typst** — lightweight alternative (~30 MB vs ~4 GB for LaTeX), fast compilation
+1. **Typst** — preferred when installed: best emoji support, lightweight (~30 MB vs ~4 GB for LaTeX), fast compilation. Needs pandoc >= 3.1.7; if yours is older, auto mode quietly falls back to LaTeX rather than failing.
+2. **LaTeX** (xelatex, then pdflatex)
 
 You can force a specific engine:
 
@@ -38,7 +38,21 @@ python3 obsidian-to-pdf.py --engine typst "My Note.md"
 python3 obsidian-to-pdf.py --engine latex "My Note.md"
 ```
 
-Existing users with LaTeX installed see no behaviour change — LaTeX is always preferred in auto mode.
+Unlike auto mode, `--engine typst` with an old pandoc is a hard error — if you asked for Typst by name, you should hear about it rather than silently get LaTeX.
+
+### Emoji
+
+Obsidian callouts render with an icon (⚠️ for `[!warning]`, ✅ for `[!success]`, and so on), and notes often contain emoji directly. Neither EB Garamond nor a stock LaTeX font has those glyphs, so the script looks for an emoji font via fontconfig — **Noto Emoji**, then **Noto Sans Symbols 2**:
+
+- **Font found** — the glyphs are rendered from it. Typst uses it through the template's font list; xelatex through a `\textfallback` command backed by `fontspec`.
+- **No font, or pdflatex** — emoji degrade to readable text instead of vanishing: `✅` → `[Y]`, `❌` → `[X]`, `⚠️` → `[!]`, `💡` → `[tip]`.
+
+Either way the script says which path it took. To get glyphs:
+
+```bash
+brew install fontconfig
+brew install --cask font-noto-emoji
+```
 
 ### Table styles
 
@@ -65,18 +79,17 @@ python3 compare_engines.py --tables grid
 
 ## Requirements
 
-**Python package:**
-
-```bash
-pip3 install pymupdf
-```
-
 **System dependencies:**
 
 - [pandoc](https://pandoc.org/installing.html) — `brew install pandoc`
 - At least one PDF engine:
   - **Typst** (easy, lightweight) — `brew install typst` — requires pandoc >= 3.1.7
   - **LaTeX** (full-featured) — `brew install --cask mactex` — provides xelatex and pdflatex
+
+**Optional:**
+
+- `pip3 install pymupdf` — only needed for `![[file.pdf#page=N]]` embeds. Without it, everything else still works and those embeds report what to install.
+- `brew install fontconfig` and `brew install --cask font-noto-emoji` — for emoji as glyphs rather than `[Y]`/`[X]` text. See [Emoji](#emoji) above.
 
 ### Bundled font
 

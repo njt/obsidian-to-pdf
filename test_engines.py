@@ -50,6 +50,14 @@ latex_header = _mod.latex_header
 typst_template = _mod.typst_template
 lua_table_filter = _mod.lua_table_filter
 TABLE_STYLES = _mod.TABLE_STYLES
+substitute_emoji = _mod.substitute_emoji
+latex_font_fallback_header = _mod.latex_font_fallback_header
+find_emoji_font = _mod.find_emoji_font
+font_charset = _mod.font_charset
+pandoc_version = _mod.pandoc_version
+pandoc_supports_typst = _mod.pandoc_supports_typst
+extract_pdf_page = _mod.extract_pdf_page
+EMOJI_TO_TEXT = _mod.EMOJI_TO_TEXT
 
 # ---------------------------------------------------------------------------
 # Engine availability helpers
@@ -117,8 +125,8 @@ def cleanup_pdfs():
 class TestDetectEngine:
     """Tests 8-13: engine detection logic."""
 
-    def test_auto_prefers_latex_when_both_available(self):
-        """Test 8: Auto-detection prefers LaTeX over Typst."""
+    def test_auto_prefers_typst_when_both_available(self):
+        """Test 8: Auto-detection prefers Typst over LaTeX (best emoji support)."""
         def fake_which(name):
             return {
                 "xelatex": "/usr/local/bin/xelatex",
@@ -129,8 +137,37 @@ class TestDetectEngine:
 
         with mock.patch("shutil.which", side_effect=fake_which):
             engine, engine_name = detect_engine("auto")
+        assert engine == "typst"
+        assert engine_name == "typst"
+
+    def test_auto_falls_back_to_latex_when_pandoc_too_old(self):
+        """Typst-first must not strand users whose pandoc predates 3.1.7."""
+        def fake_which(name):
+            return {
+                "xelatex": "/usr/local/bin/xelatex",
+                "typst": "/usr/local/bin/typst",
+                "pandoc": "/usr/local/bin/pandoc",
+            }.get(name)
+
+        with mock.patch("shutil.which", side_effect=fake_which):
+            engine, engine_name = detect_engine("auto", typst_supported=False)
         assert engine == "latex"
         assert engine_name == "xelatex"
+
+    def test_auto_errors_when_typst_unusable_and_no_latex(self, capsys):
+        """Old pandoc plus Typst-only should name the actual problem."""
+        def fake_which(name):
+            return {
+                "typst": "/usr/local/bin/typst",
+                "pandoc": "/usr/local/bin/pandoc",
+            }.get(name)
+
+        with mock.patch("shutil.which", side_effect=fake_which):
+            with pytest.raises(SystemExit):
+                detect_engine("auto", typst_supported=False)
+        captured = capsys.readouterr()
+        assert "pandoc >= 3.1.7" in captured.out
+        assert "brew install pandoc" in captured.out
 
     def test_auto_selects_typst_when_no_latex(self):
         """Test 9: Auto-detection falls back to Typst."""
@@ -890,3 +927,193 @@ class TestTableStyleRendering:
         assert all(c >= 2 for c in shaded_per_page[:2]), (
             f"shading missing after page break: {shaded_per_page}"
         )
+
+
+# ===================================================================
+# 5. Emoji handling
+# ===================================================================
+
+EMOJI_DOC = """# Emoji and callouts
+
+> [!warning] Watch out
+> A warning callout.
+
+> [!success] All good
+> A success callout.
+
+Inline: ✅ ❌ ⚠️ \U0001f4a1 \U0001f41b and a maths-ish ≥ sign.
+"""
+
+HAS_EMOJI_FONT = find_emoji_font() is not None
+
+
+class TestSubstituteEmoji:
+    """The pure text-rewriting half of emoji handling."""
+
+    def test_substitutes_when_no_font_covers_them(self):
+        """With no emoji font, every mapped character becomes readable text."""
+        out = substitute_emoji("Status: ✅ done, ❌ failed, ⚠ careful")
+        assert out == "Status: [Y] done, [X] failed, [!] careful"
+        for char in EMOJI_TO_TEXT:
+            assert char not in out
+
+    def test_keeps_characters_the_font_covers(self):
+        """Covered characters survive untouched; uncovered ones still convert."""
+        out = substitute_emoji("✅ and ❌", font_covered={"✅"})
+        assert out == "✅ and [X]"
+
+    def test_latex_wrap_marks_covered_characters(self):
+        """Under xelatex the kept glyphs need \\textfallback around them."""
+        out = substitute_emoji(
+            "✅ and ❌", font_covered={"✅"}, latex_wrap=True
+        )
+        assert out == "\\textfallback{✅} and [X]"
+
+    def test_strips_variation_selector(self):
+        """U+FE0F would otherwise reach the engine as an unmapped glyph."""
+        assert "️" not in substitute_emoji("⚠️ warning")
+
+    def test_untouched_text_passes_through(self):
+        assert substitute_emoji("plain ascii text") == "plain ascii text"
+
+
+class TestFontFallbackHeader:
+    def test_declares_textfallback_command(self):
+        header = latex_font_fallback_header("Noto Emoji")
+        assert r"\newfontfamily\fallbackfont{Noto Emoji}" in header
+        assert r"\DeclareTextFontCommand{\textfallback}{\fallbackfont}" in header
+
+    def test_font_charset_of_unknown_font_is_empty_or_set(self):
+        """fc-query on a nonsense name must not raise, whatever is installed."""
+        assert isinstance(font_charset("NoSuchFontExists12345"), set)
+
+
+class TestPandocVersionHelpers:
+    @skip_no_pandoc
+    def test_reports_a_version_for_real_pandoc(self):
+        version = pandoc_version("pandoc")
+        assert version is not None
+        assert version[0] >= 2
+
+    def test_missing_binary_reports_no_version(self):
+        assert pandoc_version("/nonexistent/pandoc-binary") is None
+        assert pandoc_supports_typst("/nonexistent/pandoc-binary") is False
+
+
+class TestOptionalPymupdf:
+    def test_pdf_page_embed_explains_missing_pymupdf(self, tmp_dir, capsys):
+        """pymupdf is optional, so its absence must be a message, not a crash."""
+        with mock.patch.object(_mod, "fitz", None):
+            result = extract_pdf_page("/some/doc.pdf", 3, tmp_dir)
+        assert result is None
+        out = capsys.readouterr().out
+        assert "requires pymupdf" in out
+        assert "pip3 install pymupdf" in out
+
+
+class TestEmojiRendering:
+    """Live-fire: emoji must reach the page as glyphs, or as readable text."""
+
+    def _render(self, tmp_dir, engine, path_prefix=None):
+        md_path = os.path.join(tmp_dir, f"emoji_{engine}.md")
+        Path(md_path).write_text(EMOJI_DOC, encoding="utf-8")
+        env = dict(os.environ)
+        if path_prefix:
+            env["PATH"] = f"{path_prefix}:{env['PATH']}"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--engine", engine, md_path],
+            capture_output=True, text=True, cwd=str(SCRIPT_DIR), env=env,
+        )
+        assert result.returncode == 0, f"{engine} failed: {result.stderr}"
+        import fitz
+
+        doc = fitz.open(os.path.splitext(md_path)[0] + ".pdf")
+        text = "".join(page.get_text() for page in doc)
+        doc.close()
+        return result.stdout, text
+
+    @pytest.fixture
+    def no_emoji_font_path(self, tmp_dir):
+        """A PATH entry whose fc-list finds nothing, so no emoji font is picked."""
+        shim_dir = os.path.join(tmp_dir, "shim")
+        os.makedirs(shim_dir, exist_ok=True)
+        shim = os.path.join(shim_dir, "fc-list")
+        Path(shim).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(shim, 0o755)
+        return shim_dir
+
+    @skip_no_pandoc
+    @skip_no_typst_full
+    def test_typst_renders_emoji(self, tmp_dir):
+        stdout, text = self._render(tmp_dir, "typst")
+        if HAS_EMOJI_FONT:
+            assert "Using" in stdout and "for emoji" in stdout
+            assert "✅" in text, "expected the check glyph on the page"
+            assert "[Y]" not in text
+        else:
+            assert "[Y]" in text
+
+    @skip_no_pandoc
+    @skip_no_latex
+    def test_latex_renders_emoji(self, tmp_dir):
+        stdout, text = self._render(tmp_dir, "latex")
+        if HAS_EMOJI_FONT and shutil.which("xelatex"):
+            assert "✅" in text, "expected the check glyph on the page"
+            assert "[Y]" not in text
+        else:
+            assert "[Y]" in text
+
+    @skip_no_pandoc
+    @skip_no_typst_full
+    def test_typst_falls_back_to_text_without_an_emoji_font(
+        self, tmp_dir, no_emoji_font_path
+    ):
+        """With fc-list finding nothing, emoji must degrade to [Y]/[X], not vanish."""
+        stdout, text = self._render(tmp_dir, "typst", path_prefix=no_emoji_font_path)
+        assert "Substituting emoji with text" in stdout
+        assert "[Y]" in text and "[X]" in text
+        assert "✅" not in text
+
+    @skip_no_pandoc
+    @skip_no_latex
+    def test_latex_falls_back_to_text_without_an_emoji_font(
+        self, tmp_dir, no_emoji_font_path
+    ):
+        stdout, text = self._render(tmp_dir, "latex", path_prefix=no_emoji_font_path)
+        assert "Substituting emoji with text" in stdout
+        assert "[Y]" in text and "[X]" in text
+        assert "✅" not in text
+
+    @skip_no_pandoc
+    @skip_no_latex
+    @pytest.mark.parametrize("style", ["grid", "zebra"])
+    def test_emoji_survive_the_table_filter(self, tmp_dir, style):
+        """The Lua filter re-renders each table, so emoji markup must survive it.
+
+        Under xelatex the emoji reach pandoc as \\textfallback{...} raw LaTeX
+        inside table cells, which the filter's pandoc.write round-trip has to
+        preserve.
+        """
+        md_path = os.path.join(tmp_dir, f"emoji_table_{style}.md")
+        Path(md_path).write_text(
+            "# Emoji in tables\n\n"
+            "| Check | Status |\n|-------|--------|\n"
+            "| Build | ✅ passed |\n| Tests | ❌ failed |\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--engine", "latex",
+             "--tables", style, md_path],
+            capture_output=True, text=True, cwd=str(SCRIPT_DIR),
+        )
+        assert result.returncode == 0, result.stderr
+        import fitz
+
+        doc = fitz.open(os.path.splitext(md_path)[0] + ".pdf")
+        text = "".join(page.get_text() for page in doc)
+        doc.close()
+        assert "Build" in text and "Tests" in text, "table cells lost"
+        if HAS_EMOJI_FONT and shutil.which("xelatex"):
+            assert "✅" in text and "❌" in text
+        else:
+            assert "[Y]" in text and "[X]" in text
