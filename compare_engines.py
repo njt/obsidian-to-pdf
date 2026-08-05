@@ -7,10 +7,12 @@ side-by-side into landscape sheets in a single comparison.pdf.
 Usage:
     python3 compare_engines.py                    # all test vault files
     python3 compare_engines.py "Trycycle Overview" # one file (partial match)
+    python3 compare_engines.py --tables grid      # with a table style
 
 Requires: pandoc, xelatex (or pdflatex), typst, pymupdf
 """
 
+import argparse
 import glob
 import os
 import subprocess
@@ -33,7 +35,7 @@ LABEL_H = 16
 MARGIN = 8
 
 
-def render_pdf(md_path, engine, output_dir):
+def render_pdf(md_path, engine, output_dir, table_style="bare"):
     """Run obsidian-to-pdf.py for a given engine, return output PDF path or None."""
     basename = os.path.splitext(os.path.basename(md_path))[0]
     out_path = os.path.join(output_dir, f"{basename}_{engine}.pdf")
@@ -42,7 +44,8 @@ def render_pdf(md_path, engine, output_dir):
     # Actually, the script puts PDF next to the input. We'll use a symlink trick:
     # just run it and then move the output.
     result = subprocess.run(
-        [sys.executable, CONVERTER, "--engine", engine, md_path],
+        [sys.executable, CONVERTER, "--engine", engine,
+         "--tables", table_style, md_path],
         capture_output=True, text=True,
         env={**os.environ, "PATH": f"/Library/TeX/texbin:{os.environ.get('PATH', '')}"},
     )
@@ -151,6 +154,22 @@ def compose_comparison(latex_pdf_path, typst_pdf_path, source_name, output_doc):
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Render test-vault files with both engines, side by side.",
+    )
+    parser.add_argument(
+        "query",
+        nargs="?",
+        help="Only compare files whose name contains this (partial match).",
+    )
+    parser.add_argument(
+        "--tables",
+        choices=["bare", "grid", "zebra"],
+        default="bare",
+        help="Table style to pass through to obsidian-to-pdf.py (default: bare).",
+    )
+    args = parser.parse_args()
+
     # Find test vault files
     md_files = sorted(glob.glob(os.path.join(TEST_VAULT, "*.md")))
 
@@ -159,14 +178,14 @@ def main():
         sys.exit(1)
 
     # Filter if argument given
-    if len(sys.argv) > 1:
-        query = sys.argv[1].lower()
+    if args.query:
+        query = args.query.lower()
         md_files = [f for f in md_files if query in os.path.basename(f).lower()]
         if not md_files:
-            print(f"No files matching '{sys.argv[1]}' in {TEST_VAULT}")
+            print(f"No files matching '{args.query}' in {TEST_VAULT}")
             sys.exit(1)
 
-    print(f"Comparing {len(md_files)} file(s)...")
+    print(f"Comparing {len(md_files)} file(s), table style: {args.tables}...")
     print()
 
     output_doc = fitz.open()
@@ -177,10 +196,10 @@ def main():
             print(f"--- {name} ---")
 
             print(f"  Rendering LaTeX...")
-            latex_pdf = render_pdf(md_path, "latex", tmp_dir)
+            latex_pdf = render_pdf(md_path, "latex", tmp_dir, args.tables)
 
             print(f"  Rendering Typst...")
-            typst_pdf = render_pdf(md_path, "typst", tmp_dir)
+            typst_pdf = render_pdf(md_path, "typst", tmp_dir, args.tables)
 
             if not latex_pdf and not typst_pdf:
                 print(f"  SKIP: both engines failed")

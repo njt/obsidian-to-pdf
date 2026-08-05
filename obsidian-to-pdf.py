@@ -8,8 +8,14 @@ Usage:
   python3 obsidian-to-pdf.py --engine typst "filename.md"
   python3 obsidian-to-pdf.py --engine latex "filename.md"
   python3 obsidian-to-pdf.py --engine auto  "filename.md"   (default)
+  python3 obsidian-to-pdf.py --tables grid  "filename.md"
 
 Output: filename.pdf in the same directory as the input file.
+
+Table styles (--tables, default bare):
+  bare   Rules above and below the table and under the header row only.
+  grid   Interior rules between every row and column as well.
+  zebra  Bare rules plus subtle shading on alternate body rows.
 
 Engine selection (--engine auto, the default):
   1. If xelatex is on PATH, use LaTeX (xelatex). Best Unicode support.
@@ -282,6 +288,8 @@ def check_pandoc_version_for_typst(pandoc_path="pandoc"):
         sys.exit(1)
 
 
+TABLE_STYLES = ("bare", "grid", "zebra")
+
 LATEX_HEADER = r"""\usepackage{graphicx}
 \usepackage{ragged2e}
 \makeatletter
@@ -298,6 +306,119 @@ LATEX_HEADER = r"""\usepackage{graphicx}
 \setlist[enumerate,3]{leftmargin=1.5em}
 \usepackage{etoolbox}
 \AtBeginEnvironment{longtable}{\fontsize{10pt}{12pt}\selectfont}
+"""
+
+# When the Lua table filter is active it replaces every Table in the AST with a
+# raw LaTeX block, so pandoc's writer no longer sees a table and omits the
+# preamble it normally emits for one. This is that preamble, copied from the
+# output of `pandoc -t latex --standalone` on a document containing a table
+# (pandoc 3.10.1), so the raw blocks still compile.
+LATEX_TABLE_PREAMBLE = r"""\usepackage{longtable,booktabs,array}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\newcounter{none} % for unnumbered tables
+\usepackage{calc} % for calculating minipage widths
+\usepackage{etoolbox}
+\makeatletter
+\patchcmd\longtable{\par}{\if@noskipsec\mbox{}\fi\par}{}{}
+\makeatother
+\IfFileExists{footnotehyper.sty}{\usepackage{footnotehyper}}{\usepackage{footnote}}
+\makesavenoteenv{longtable}
+"""
+
+# colortbl gives us \rowcolor and \arrayrulecolor. Loading it directly rather
+# than via xcolor's [table] option avoids an option clash: pandoc's default
+# template has already loaded xcolor by the time header-includes is read.
+LATEX_GRID_HEADER = r"""\usepackage{colortbl}
+\arrayrulecolor{black!45}
+\renewcommand{\arraystretch}{1.25}
+"""
+
+LATEX_ZEBRA_HEADER = r"""\usepackage{colortbl}
+"""
+
+# Lua filter: re-render each table to LaTeX ourselves so we can restyle the
+# longtable pandoc produces. __STYLE__ is replaced with the chosen style.
+LUA_TABLE_FILTER = r"""-- Table styling filter for obsidian-to-pdf (LaTeX output).
+local STYLE = "__STYLE__"
+local SHADE = "black!5"
+
+local function split_lines(s)
+  local lines = {}
+  for line in s:gmatch("([^\n]*)\n") do
+    lines[#lines + 1] = line
+  end
+  local tail = s:match("([^\n]*)$")
+  if tail ~= "" then
+    lines[#lines + 1] = tail
+  end
+  return lines
+end
+
+-- Add a vertical rule between (but not around) the columns of a longtable
+-- preamble. Pandoc emits either "@{}lll@{}" or, when it has computed explicit
+-- widths, "@{}\n  >{\raggedright\arraybackslash}p{...}\n  ...@{}".
+local function interior_rules(spec)
+  local body = spec:gsub("@{}", "")
+  if body:find(">", 1, true) then
+    local seen = 0
+    body = body:gsub(">", function()
+      seen = seen + 1
+      return seen == 1 and ">" or "|>"
+    end)
+  else
+    body = body:gsub("[lcr]", "|%0"):gsub("^|", "")
+  end
+  return "@{}" .. body .. "@{}"
+end
+
+local function style_grid(tex)
+  tex = tex:gsub("(\\begin{longtable}%[%]){(.-)@{}}", function(head, spec)
+    return head .. "{" .. interior_rules(spec) .. "}"
+  end)
+  -- Uniform \hline everywhere instead of booktabs' three weights: one after
+  -- every row (added below) plus one at the very top.
+  tex = tex:gsub("\\toprule\\noalign{}", "\\hline\\noalign{}")
+  tex = tex:gsub("\\midrule\\noalign{}\n", "")
+  tex = tex:gsub("\\bottomrule\\noalign{}\n", "")
+  tex = tex:gsub("\\\\\n", "\\\\\n\\hline\n")
+  return tex
+end
+
+local function style_zebra(tex)
+  local out, in_body, at_row_start, rownum = {}, false, false, 0
+  for _, line in ipairs(split_lines(tex)) do
+    if line:find("\\endlastfoot", 1, true) then
+      in_body, at_row_start, rownum = true, true, 0
+    elseif line:find("\\end{longtable}", 1, true) then
+      in_body, at_row_start = false, false
+    elseif in_body then
+      if at_row_start then
+        rownum = rownum + 1
+        if rownum % 2 == 0 then
+          line = "\\rowcolor{" .. SHADE .. "}" .. line
+        end
+        at_row_start = false
+      end
+      -- A body row can wrap over several lines; it ends at the line with \\.
+      if line:match("\\\\%s*$") then
+        at_row_start = true
+      end
+    end
+    out[#out + 1] = line
+  end
+  return table.concat(out, "\n")
+end
+
+function Table(tbl)
+  local tex = pandoc.write(pandoc.Pandoc({tbl}), "latex")
+  if STYLE == "grid" then
+    tex = style_grid(tex)
+  elseif STYLE == "zebra" then
+    tex = style_zebra(tex)
+  end
+  return pandoc.RawBlock("latex", tex)
+end
 """
 
 TYPST_TEMPLATE = r"""// OUP-inspired Typst template for obsidian-to-pdf
@@ -397,18 +518,7 @@ TYPST_TEMPLATE = r"""// OUP-inspired Typst template for obsidian-to-pdf
   set text(weight: "regular")
   it
 }
-// Booktabs-style table rules: heavy top/bottom, thin after header
-// Pandoc emits table.hline() after the header row — set its default to thin
-#set table.hline(stroke: 0.5pt)
-// Use cell stroke to draw heavy top on first row and heavy bottom on all rows
-// (only the last row's bottom will be visible)
-#set table(
-  stroke: (x, y) => (
-    left: 0pt, right: 0pt,
-    top: if y == 0 { 1.2pt } else { 0pt },
-    bottom: 1.2pt,
-  ),
-)
+__TABLE_STYLE__
 
 // Images: use natural size (Typst already constrains to container width)
 
@@ -434,6 +544,63 @@ $endif$
 $body$
 """
 
+# Substituted into TYPST_TEMPLATE at __TABLE_STYLE__. Pandoc emits
+# table.hline() after the header row, so its default stroke is set here too.
+TYPST_TABLE_STYLES = {
+    # Booktabs look: heavy rule above and below the table, thin under the
+    # header. The per-cell bottom rule is only visible on the last row because
+    # the cell below declares top: 0pt.
+    "bare": r"""#set table.hline(stroke: 0.5pt)
+#set table(
+  stroke: (x, y) => (
+    left: 0pt, right: 0pt,
+    top: if y == 0 { 1.2pt } else { 0pt },
+    bottom: 1.2pt,
+  ),
+)""",
+    # Interior grid: a rule between every row and between every column, but no
+    # rules down the outer edges (matching the LaTeX grid style).
+    "grid": r"""#set table.hline(stroke: 0.5pt + rgb("#999999"))
+#set table(
+  stroke: (x, y) => (
+    left: if x > 0 { 0.5pt + rgb("#999999") } else { 0pt },
+    right: 0pt,
+    top: 0.5pt + rgb("#999999"),
+    bottom: 0.5pt + rgb("#999999"),
+  ),
+)""",
+    # Bare rules plus shading on every second body row (y: 0 is the header).
+    "zebra": r"""#set table.hline(stroke: 0.5pt)
+#set table(
+  stroke: (x, y) => (
+    left: 0pt, right: 0pt,
+    top: if y == 0 { 1.2pt } else { 0pt },
+    bottom: 1.2pt,
+  ),
+  fill: (x, y) => if y > 0 and calc.even(y) { rgb("#f2f2f2") },
+)""",
+}
+
+
+def typst_template(table_style):
+    """Return the Typst template with the chosen table style substituted in."""
+    return TYPST_TEMPLATE.replace("__TABLE_STYLE__", TYPST_TABLE_STYLES[table_style])
+
+
+def latex_header(table_style):
+    """Return the LaTeX header-includes for the chosen table style."""
+    header = LATEX_HEADER
+    if table_style == "grid":
+        header += LATEX_TABLE_PREAMBLE + LATEX_GRID_HEADER
+    elif table_style == "zebra":
+        header += LATEX_TABLE_PREAMBLE + LATEX_ZEBRA_HEADER
+    return header
+
+
+def lua_table_filter(table_style):
+    """Return the Lua table filter source for the chosen table style."""
+    return LUA_TABLE_FILTER.replace("__STYLE__", table_style)
+
 
 def mermaid_filter_args():
     """Return pandoc filter args for Mermaid diagrams if available."""
@@ -446,7 +613,8 @@ def mermaid_filter_args():
     return []
 
 
-def build_latex_cmd(pandoc, engine_name, output_path, header_path, md_path):
+def build_latex_cmd(pandoc, engine_name, output_path, header_path, md_path,
+                    table_filter_path=None):
     """Build the pandoc command for LaTeX output."""
     cmd = [
         pandoc,
@@ -459,6 +627,8 @@ def build_latex_cmd(pandoc, engine_name, output_path, header_path, md_path):
         "--standalone",
         f"--include-in-header={header_path}",
     ]
+    if table_filter_path:
+        cmd.extend(["--lua-filter", table_filter_path])
     cmd.extend(mermaid_filter_args())
     cmd.append(md_path)
     return cmd
@@ -495,6 +665,16 @@ def parse_args(argv=None):
         default="auto",
         help="PDF engine to use (default: auto — tries LaTeX first, then Typst).",
     )
+    parser.add_argument(
+        "--tables",
+        choices=list(TABLE_STYLES),
+        default="bare",
+        help=(
+            "Table style (default: bare — rules above, below and under the "
+            "header only). 'grid' adds interior rules between every row and "
+            "column; 'zebra' shades alternate body rows."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -525,6 +705,7 @@ def main():
 
     reason = "auto-detected" if args.engine == "auto" else "explicitly selected"
     print(f"Using PDF engine: {engine_name} ({reason})")
+    print(f"Table style: {args.tables}")
 
     # Vault root = directory containing the md file
     vault_root = os.path.dirname(os.path.abspath(input_path))
@@ -562,7 +743,7 @@ def main():
             # Write Typst template to temp file
             template_path = os.path.join(temp_dir, "template.typst")
             with open(template_path, 'w') as f:
-                f.write(TYPST_TEMPLATE)
+                f.write(typst_template(args.tables))
 
             font_dir = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)),
@@ -573,8 +754,16 @@ def main():
             # Write LaTeX header-includes to a temp file
             header_path = os.path.join(temp_dir, "header.tex")
             with open(header_path, 'w') as f:
-                f.write(LATEX_HEADER)
-            cmd = build_latex_cmd(pandoc, engine_name, output_path, header_path, md_path)
+                f.write(latex_header(args.tables))
+            # Restyling a longtable means rewriting it, which needs a filter
+            filter_path = None
+            if args.tables != "bare":
+                filter_path = os.path.join(temp_dir, "tables.lua")
+                with open(filter_path, 'w') as f:
+                    f.write(lua_table_filter(args.tables))
+            cmd = build_latex_cmd(
+                pandoc, engine_name, output_path, header_path, md_path, filter_path
+            )
 
         print(f"Running pandoc...")
         result = subprocess.run(

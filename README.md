@@ -40,6 +40,29 @@ python3 obsidian-to-pdf.py --engine latex "My Note.md"
 
 Existing users with LaTeX installed see no behaviour change — LaTeX is always preferred in auto mode.
 
+### Table styles
+
+`--tables` controls how tables are ruled. It works the same way for both engines:
+
+| Style | What you get |
+|-------|--------------|
+| `bare` (default) | Rules above and below the table and under the header row — nothing else |
+| `grid` | Interior rules between every row and between every column as well |
+| `zebra` | Bare rules, plus subtle shading on alternate body rows |
+
+```bash
+python3 obsidian-to-pdf.py --tables grid "My Note.md"
+python3 obsidian-to-pdf.py --tables zebra "My Note.md"
+```
+
+`bare` renders exactly as previous versions did, so nothing changes unless you ask for it.
+
+To see the styles side by side across both engines:
+
+```bash
+python3 compare_engines.py --tables grid
+```
+
 ## Requirements
 
 **Python package:**

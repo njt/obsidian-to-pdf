@@ -26,6 +26,11 @@ SCRIPT = SCRIPT_DIR / "obsidian-to-pdf.py"
 TEST_VAULT = SCRIPT_DIR / "test-vault"
 FONT_DIR = SCRIPT_DIR / "fonts" / "eb-garamond"
 
+# Fixture documents in the test vault. MAIN_DOC exercises a table, footnotes,
+# wikilinks, a callout and maths; IMAGE_DOC embeds one ![[wikilink]] image.
+MAIN_DOC = TEST_VAULT / "New Zealand.md"
+IMAGE_DOC = TEST_VAULT / "Geography of New Zealand.md"
+
 # ---------------------------------------------------------------------------
 # Import helpers from the script (for unit tests)
 # ---------------------------------------------------------------------------
@@ -41,6 +46,10 @@ detect_engine = _mod.detect_engine
 check_pandoc_version_for_typst = _mod.check_pandoc_version_for_typst
 build_typst_cmd = _mod.build_typst_cmd
 build_latex_cmd = _mod.build_latex_cmd
+latex_header = _mod.latex_header
+typst_template = _mod.typst_template
+lua_table_filter = _mod.lua_table_filter
+TABLE_STYLES = _mod.TABLE_STYLES
 
 # ---------------------------------------------------------------------------
 # Engine availability helpers
@@ -335,14 +344,14 @@ class TestLatexEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "latex",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         assert pdf.exists()
         assert pdf.stat().st_size > 1024
         assert "Using PDF engine:" in result.stdout
@@ -357,13 +366,13 @@ class TestLatexEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "latex",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         if not pdf.exists():
             pytest.skip("PDF not generated")
         import fitz
@@ -371,9 +380,9 @@ class TestLatexEndToEnd:
         doc = fitz.open(str(pdf))
         text = "".join(page.get_text() for page in doc)
         doc.close()
-        assert "Trycycle" in text
-        assert "hill climber" in text.lower() or "hill-climber" in text.lower()
-        assert "Planning" in text or "planning" in text
+        assert "New Zealand" in text
+        assert "Wellington" in text
+        assert "Auckland" in text
 
 
 class TestTypstEndToEnd:
@@ -389,14 +398,14 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         assert pdf.exists()
         assert pdf.stat().st_size > 1024
         assert "Using PDF engine:" in result.stdout
@@ -412,13 +421,13 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         if not pdf.exists():
             pytest.skip("PDF not generated")
         import fitz
@@ -426,9 +435,9 @@ class TestTypstEndToEnd:
         doc = fitz.open(str(pdf))
         text = "".join(page.get_text() for page in doc)
         doc.close()
-        assert "Trycycle" in text
-        assert "hill climber" in text.lower() or "hill-climber" in text.lower()
-        assert "Planning" in text or "planning" in text
+        assert "New Zealand" in text
+        assert "Wellington" in text
+        assert "Auckland" in text
 
     @skip_no_pandoc
     @skip_no_typst_full
@@ -440,13 +449,13 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         if not pdf.exists():
             pytest.skip("PDF not generated")
         import fitz
@@ -469,7 +478,7 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Superpowers.md"),
+                str(IMAGE_DOC),
             ],
             capture_output=True,
             text=True,
@@ -477,7 +486,7 @@ class TestTypstEndToEnd:
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert "Resolved 1 image(s)" in result.stdout
-        pdf = TEST_VAULT / "Superpowers.pdf"
+        pdf = IMAGE_DOC.with_suffix(".pdf")
         assert pdf.exists()
         # Check for embedded image
         import fitz
@@ -549,13 +558,13 @@ class TestCrossEngineParity:
     @pytest.mark.skipif(not PANDOC_OK_FOR_TYPST, reason="pandoc < 3.1.7")
     def test_same_text_content(self, cleanup_pdfs, tmp_dir):
         """Test 23: Both engines produce PDFs with same substantive text."""
-        md_src = TEST_VAULT / "Trycycle Overview.md"
+        md_src = MAIN_DOC
         import fitz
 
         texts = {}
         for engine in ("latex", "typst"):
             # Copy md to engine-specific temp file so outputs don't collide
-            engine_md = os.path.join(tmp_dir, f"Trycycle Overview_{engine}.md")
+            engine_md = os.path.join(tmp_dir, f"{md_src.stem}_{engine}.md")
             shutil.copy2(str(md_src), engine_md)
             engine_pdf = os.path.splitext(engine_md)[0] + ".pdf"
             subprocess.run(
@@ -570,7 +579,7 @@ class TestCrossEngineParity:
             texts[engine] = "".join(page.get_text() for page in doc)
             doc.close()
 
-        for phrase in ["Trycycle", "hill climber", "Planning", "Review", "Dan Shapiro"]:
+        for phrase in ["New Zealand", "Aotearoa", "Wellington", "Auckland", "Overview"]:
             for eng, text in texts.items():
                 assert phrase.lower() in text.lower(), (
                     f"'{phrase}' not found in {eng} output"
@@ -581,11 +590,11 @@ class TestCrossEngineParity:
     @pytest.mark.skipif(not PANDOC_OK_FOR_TYPST, reason="pandoc < 3.1.7")
     def test_table_content_both(self, cleanup_pdfs, tmp_dir):
         """Test 24: Table content present in both engine outputs."""
-        md_src = TEST_VAULT / "Trycycle Overview.md"
+        md_src = MAIN_DOC
         import fitz
 
         for engine in ("latex", "typst"):
-            engine_md = os.path.join(tmp_dir, f"Trycycle Overview_{engine}.md")
+            engine_md = os.path.join(tmp_dir, f"{md_src.stem}_{engine}.md")
             shutil.copy2(str(md_src), engine_md)
             engine_pdf = os.path.splitext(engine_md)[0] + ".pdf"
             subprocess.run(
@@ -597,7 +606,8 @@ class TestCrossEngineParity:
             doc = fitz.open(engine_pdf)
             text = "".join(page.get_text() for page in doc).lower()
             doc.close()
-            assert "component" in text or "role" in text, (
+            # Cells from the "At a Glance" table
+            assert "largest city" in text and "auckland" in text, (
                 f"Table content not found in {engine} output"
             )
 
@@ -606,11 +616,11 @@ class TestCrossEngineParity:
     @pytest.mark.skipif(not PANDOC_OK_FOR_TYPST, reason="pandoc < 3.1.7")
     def test_footnote_content_both(self, cleanup_pdfs, tmp_dir):
         """Test 25: Footnote content present in both engine outputs."""
-        md_src = TEST_VAULT / "Trycycle Overview.md"
+        md_src = MAIN_DOC
         import fitz
 
         for engine in ("latex", "typst"):
-            engine_md = os.path.join(tmp_dir, f"Trycycle Overview_{engine}.md")
+            engine_md = os.path.join(tmp_dir, f"{md_src.stem}_{engine}.md")
             shutil.copy2(str(md_src), engine_md)
             engine_pdf = os.path.splitext(engine_md)[0] + ".pdf"
             subprocess.run(
@@ -624,7 +634,259 @@ class TestCrossEngineParity:
             doc = fitz.open(engine_pdf)
             text = "".join(page.get_text() for page in doc)
             doc.close()
-            # Footnote body text should appear somewhere in the PDF
-            assert "strongdm" in text.lower(), (
-                f"Footnote body text 'StrongDM' not found in {engine} output"
+            # Footnote body text should appear somewhere in the PDF. LaTeX
+            # hyphenates over line breaks ("Tas-\nman Sea"), so rejoin first.
+            flat = text.replace("-\n", "").replace("\n", " ").lower()
+            assert "tasman sea" in flat, (
+                f"Footnote body text 'Tasman Sea' not found in {engine} output"
             )
+
+
+# ===================================================================
+# 4. Table styles (--tables)
+# ===================================================================
+
+TABLE_DOC = """# Tables
+
+| Feature | Before | After |
+|---------|--------|-------|
+| Seats | Variable | 120 fixed |
+| Votes per person | 1 | 2 |
+| Small party representation | Minimal | Significant |
+| Proportionality | Low | High |
+"""
+
+
+def _render_table_doc(tmp_dir, engine, style):
+    """Render TABLE_DOC with the given engine and table style; return the PDF path."""
+    md_path = os.path.join(tmp_dir, f"tables_{engine}_{style}.md")
+    Path(md_path).write_text(TABLE_DOC, encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable, str(SCRIPT),
+            "--engine", engine,
+            "--tables", style,
+            md_path,
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(SCRIPT_DIR),
+    )
+    assert result.returncode == 0, f"{engine}/{style} failed: {result.stderr}"
+    pdf_path = os.path.splitext(md_path)[0] + ".pdf"
+    assert os.path.exists(pdf_path)
+    return pdf_path
+
+
+def _table_marks(pdf_path):
+    """Count stroked segments and light-grey fills drawn on page 1.
+
+    The rules of a table are stroked paths; zebra shading is a filled
+    rectangle. Counting them is how we tell the three styles apart without
+    eyeballing the PDF.
+    """
+    import fitz
+
+    doc = fitz.open(pdf_path)
+    strokes = 0
+    grey_fills = 0
+    for drawing in doc[0].get_drawings():
+        if drawing["type"] in ("s", "fs"):
+            strokes += len(drawing["items"])
+        if drawing["type"] in ("f", "fs"):
+            fill = drawing.get("fill")
+            # Subtle shading: light but not white
+            if fill and all(0.85 < c < 0.999 for c in fill):
+                grey_fills += len(drawing["items"])
+    doc.close()
+    return strokes, grey_fills
+
+
+class TestTableStyleArgs:
+    """--tables argument handling."""
+
+    def test_invalid_style_rejected(self):
+        """An unknown --tables value is rejected by argparse."""
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--tables", "sparkly", "dummy.md"],
+            capture_output=True,
+            text=True,
+            cwd=str(SCRIPT_DIR),
+        )
+        assert result.returncode != 0
+        assert "invalid choice" in result.stderr.lower()
+
+    def test_help_lists_all_styles(self):
+        """--help advertises every supported style."""
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--help"],
+            capture_output=True,
+            text=True,
+            cwd=str(SCRIPT_DIR),
+        )
+        assert result.returncode == 0
+        for style in TABLE_STYLES:
+            assert style in result.stdout
+
+    def test_bare_latex_header_unchanged(self):
+        """bare must not perturb the LaTeX preamble that shipped before."""
+        assert latex_header("bare") == _mod.LATEX_HEADER
+
+    @pytest.mark.parametrize("style", ["grid", "zebra"])
+    def test_styled_latex_header_supplies_table_packages(self, style):
+        """The Lua filter hides tables from pandoc, so we must load longtable."""
+        header = latex_header(style)
+        assert "\\usepackage{longtable,booktabs,array}" in header
+        assert "\\newcounter{none}" in header
+        assert "\\usepackage{colortbl}" in header
+
+    @pytest.mark.parametrize("style", TABLE_STYLES)
+    def test_typst_template_has_no_placeholder_left(self, style):
+        """Every style fills the template's table slot."""
+        template = typst_template(style)
+        assert "__TABLE_STYLE__" not in template
+        assert "#set table.hline" in template
+
+    def test_typst_zebra_style_shades_alternate_rows(self):
+        """Only zebra gives table cells a fill; the other styles leave them clear.
+
+        Checked on the style block rather than the whole template, which uses
+        `fill:` for code-block backgrounds and title-block text colour too.
+        """
+        zebra = _mod.TYPST_TABLE_STYLES["zebra"]
+        assert "fill:" in zebra
+        assert "calc.even(y)" in zebra
+        for style in ("bare", "grid"):
+            assert "fill:" not in _mod.TYPST_TABLE_STYLES[style]
+
+    @pytest.mark.parametrize("style", ["grid", "zebra"])
+    def test_lua_filter_carries_style(self, style):
+        filter_src = lua_table_filter(style)
+        assert "__STYLE__" not in filter_src
+        assert f'local STYLE = "{style}"' in filter_src
+
+    def test_latex_cmd_adds_filter_only_when_asked(self):
+        without = build_latex_cmd("pandoc", "xelatex", "o.pdf", "h.tex", "i.md")
+        assert "--lua-filter" not in without
+        with_filter = build_latex_cmd(
+            "pandoc", "xelatex", "o.pdf", "h.tex", "i.md", "tables.lua"
+        )
+        assert "--lua-filter" in with_filter
+        assert "tables.lua" in with_filter
+
+
+class TestTableStyleRendering:
+    """The three styles must actually draw different things on the page."""
+
+    @skip_no_pandoc
+    @skip_no_latex
+    @pytest.mark.parametrize("style", TABLE_STYLES)
+    def test_latex_table_text_survives(self, tmp_dir, style):
+        """Restyling must not lose the table's contents."""
+        import fitz
+
+        pdf = _render_table_doc(tmp_dir, "latex", style)
+        doc = fitz.open(pdf)
+        text = "".join(page.get_text() for page in doc)
+        doc.close()
+        for cell in ("Feature", "Proportionality", "120 fixed", "Significant"):
+            assert cell in text, f"{cell!r} missing from latex/{style} output"
+
+    @skip_no_pandoc
+    @skip_no_typst_full
+    @pytest.mark.parametrize("style", TABLE_STYLES)
+    def test_typst_table_text_survives(self, tmp_dir, style):
+        import fitz
+
+        pdf = _render_table_doc(tmp_dir, "typst", style)
+        doc = fitz.open(pdf)
+        text = "".join(page.get_text() for page in doc)
+        doc.close()
+        for cell in ("Feature", "Proportionality", "120 fixed", "Significant"):
+            assert cell in text, f"{cell!r} missing from typst/{style} output"
+
+    @skip_no_pandoc
+    @skip_no_latex
+    def test_latex_styles_draw_distinctly(self, tmp_dir):
+        """grid adds rules; zebra adds shading; bare adds neither."""
+        bare_strokes, bare_fills = _table_marks(
+            _render_table_doc(tmp_dir, "latex", "bare")
+        )
+        grid_strokes, grid_fills = _table_marks(
+            _render_table_doc(tmp_dir, "latex", "grid")
+        )
+        zebra_strokes, zebra_fills = _table_marks(
+            _render_table_doc(tmp_dir, "latex", "zebra")
+        )
+        assert bare_fills == 0
+        assert grid_fills == 0
+        assert grid_strokes > bare_strokes
+        assert zebra_fills >= 2, "expected shading on at least two body rows"
+
+    @skip_no_pandoc
+    @skip_no_typst_full
+    def test_typst_styles_draw_distinctly(self, tmp_dir):
+        bare_strokes, bare_fills = _table_marks(
+            _render_table_doc(tmp_dir, "typst", "bare")
+        )
+        grid_strokes, grid_fills = _table_marks(
+            _render_table_doc(tmp_dir, "typst", "grid")
+        )
+        zebra_strokes, zebra_fills = _table_marks(
+            _render_table_doc(tmp_dir, "typst", "zebra")
+        )
+        assert bare_fills == 0
+        assert grid_fills == 0
+        assert grid_strokes > bare_strokes
+        assert zebra_fills >= 2, "expected shading on at least two body rows"
+
+    @skip_no_pandoc
+    @skip_no_latex
+    @pytest.mark.parametrize("style", ["grid", "zebra"])
+    def test_latex_document_without_tables_still_builds(self, tmp_dir, style):
+        """The extra preamble must not break table-free documents."""
+        md_path = os.path.join(tmp_dir, f"notables_{style}.md")
+        Path(md_path).write_text(
+            "# No tables\n\nJust prose.\n\n- one\n- two\n", encoding="utf-8"
+        )
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--engine", "latex",
+             "--tables", style, md_path],
+            capture_output=True, text=True, cwd=str(SCRIPT_DIR),
+        )
+        assert result.returncode == 0, result.stderr
+        assert os.path.exists(os.path.splitext(md_path)[0] + ".pdf")
+
+    @skip_no_pandoc
+    @skip_no_latex
+    def test_latex_zebra_stripes_survive_a_page_break(self, tmp_dir):
+        """A longtable that spans pages keeps alternating rows on page 2."""
+        rows = "\n".join(f"| Row {i} | Value {i} |" for i in range(1, 61))
+        md_path = os.path.join(tmp_dir, "longtable.md")
+        Path(md_path).write_text(
+            f"# Long\n\n| Row | Value |\n|-----|-------|\n{rows}\n", encoding="utf-8"
+        )
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--engine", "latex",
+             "--tables", "zebra", md_path],
+            capture_output=True, text=True, cwd=str(SCRIPT_DIR),
+        )
+        assert result.returncode == 0, result.stderr
+        import fitz
+
+        doc = fitz.open(os.path.splitext(md_path)[0] + ".pdf")
+        assert doc.page_count >= 2, "test table did not span a page break"
+        shaded_per_page = []
+        for page in doc:
+            count = 0
+            for drawing in page.get_drawings():
+                fill = drawing.get("fill")
+                if drawing["type"] in ("f", "fs") and fill and all(
+                    0.85 < c < 0.999 for c in fill
+                ):
+                    count += len(drawing["items"])
+            shaded_per_page.append(count)
+        doc.close()
+        assert all(c >= 2 for c in shaded_per_page[:2]), (
+            f"shading missing after page break: {shaded_per_page}"
+        )
