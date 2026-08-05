@@ -26,6 +26,11 @@ SCRIPT = SCRIPT_DIR / "obsidian-to-pdf.py"
 TEST_VAULT = SCRIPT_DIR / "test-vault"
 FONT_DIR = SCRIPT_DIR / "fonts" / "eb-garamond"
 
+# Fixture documents in the test vault. MAIN_DOC exercises a table, footnotes,
+# wikilinks, a callout and maths; IMAGE_DOC embeds one ![[wikilink]] image.
+MAIN_DOC = TEST_VAULT / "New Zealand.md"
+IMAGE_DOC = TEST_VAULT / "Geography of New Zealand.md"
+
 # ---------------------------------------------------------------------------
 # Import helpers from the script (for unit tests)
 # ---------------------------------------------------------------------------
@@ -335,14 +340,14 @@ class TestLatexEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "latex",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         assert pdf.exists()
         assert pdf.stat().st_size > 1024
         assert "Using PDF engine:" in result.stdout
@@ -357,13 +362,13 @@ class TestLatexEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "latex",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         if not pdf.exists():
             pytest.skip("PDF not generated")
         import fitz
@@ -371,9 +376,9 @@ class TestLatexEndToEnd:
         doc = fitz.open(str(pdf))
         text = "".join(page.get_text() for page in doc)
         doc.close()
-        assert "Trycycle" in text
-        assert "hill climber" in text.lower() or "hill-climber" in text.lower()
-        assert "Planning" in text or "planning" in text
+        assert "New Zealand" in text
+        assert "Wellington" in text
+        assert "Auckland" in text
 
 
 class TestTypstEndToEnd:
@@ -389,14 +394,14 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         assert pdf.exists()
         assert pdf.stat().st_size > 1024
         assert "Using PDF engine:" in result.stdout
@@ -412,13 +417,13 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         if not pdf.exists():
             pytest.skip("PDF not generated")
         import fitz
@@ -426,9 +431,9 @@ class TestTypstEndToEnd:
         doc = fitz.open(str(pdf))
         text = "".join(page.get_text() for page in doc)
         doc.close()
-        assert "Trycycle" in text
-        assert "hill climber" in text.lower() or "hill-climber" in text.lower()
-        assert "Planning" in text or "planning" in text
+        assert "New Zealand" in text
+        assert "Wellington" in text
+        assert "Auckland" in text
 
     @skip_no_pandoc
     @skip_no_typst_full
@@ -440,13 +445,13 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Trycycle Overview.md"),
+                str(MAIN_DOC),
             ],
             capture_output=True,
             text=True,
             cwd=str(SCRIPT_DIR),
         )
-        pdf = TEST_VAULT / "Trycycle Overview.pdf"
+        pdf = MAIN_DOC.with_suffix(".pdf")
         if not pdf.exists():
             pytest.skip("PDF not generated")
         import fitz
@@ -469,7 +474,7 @@ class TestTypstEndToEnd:
                 str(SCRIPT),
                 "--engine",
                 "typst",
-                str(TEST_VAULT / "Superpowers.md"),
+                str(IMAGE_DOC),
             ],
             capture_output=True,
             text=True,
@@ -477,7 +482,7 @@ class TestTypstEndToEnd:
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert "Resolved 1 image(s)" in result.stdout
-        pdf = TEST_VAULT / "Superpowers.pdf"
+        pdf = IMAGE_DOC.with_suffix(".pdf")
         assert pdf.exists()
         # Check for embedded image
         import fitz
@@ -549,13 +554,13 @@ class TestCrossEngineParity:
     @pytest.mark.skipif(not PANDOC_OK_FOR_TYPST, reason="pandoc < 3.1.7")
     def test_same_text_content(self, cleanup_pdfs, tmp_dir):
         """Test 23: Both engines produce PDFs with same substantive text."""
-        md_src = TEST_VAULT / "Trycycle Overview.md"
+        md_src = MAIN_DOC
         import fitz
 
         texts = {}
         for engine in ("latex", "typst"):
             # Copy md to engine-specific temp file so outputs don't collide
-            engine_md = os.path.join(tmp_dir, f"Trycycle Overview_{engine}.md")
+            engine_md = os.path.join(tmp_dir, f"{md_src.stem}_{engine}.md")
             shutil.copy2(str(md_src), engine_md)
             engine_pdf = os.path.splitext(engine_md)[0] + ".pdf"
             subprocess.run(
@@ -570,7 +575,7 @@ class TestCrossEngineParity:
             texts[engine] = "".join(page.get_text() for page in doc)
             doc.close()
 
-        for phrase in ["Trycycle", "hill climber", "Planning", "Review", "Dan Shapiro"]:
+        for phrase in ["New Zealand", "Aotearoa", "Wellington", "Auckland", "Overview"]:
             for eng, text in texts.items():
                 assert phrase.lower() in text.lower(), (
                     f"'{phrase}' not found in {eng} output"
@@ -581,11 +586,11 @@ class TestCrossEngineParity:
     @pytest.mark.skipif(not PANDOC_OK_FOR_TYPST, reason="pandoc < 3.1.7")
     def test_table_content_both(self, cleanup_pdfs, tmp_dir):
         """Test 24: Table content present in both engine outputs."""
-        md_src = TEST_VAULT / "Trycycle Overview.md"
+        md_src = MAIN_DOC
         import fitz
 
         for engine in ("latex", "typst"):
-            engine_md = os.path.join(tmp_dir, f"Trycycle Overview_{engine}.md")
+            engine_md = os.path.join(tmp_dir, f"{md_src.stem}_{engine}.md")
             shutil.copy2(str(md_src), engine_md)
             engine_pdf = os.path.splitext(engine_md)[0] + ".pdf"
             subprocess.run(
@@ -597,7 +602,8 @@ class TestCrossEngineParity:
             doc = fitz.open(engine_pdf)
             text = "".join(page.get_text() for page in doc).lower()
             doc.close()
-            assert "component" in text or "role" in text, (
+            # Cells from the "At a Glance" table
+            assert "largest city" in text and "auckland" in text, (
                 f"Table content not found in {engine} output"
             )
 
@@ -606,11 +612,11 @@ class TestCrossEngineParity:
     @pytest.mark.skipif(not PANDOC_OK_FOR_TYPST, reason="pandoc < 3.1.7")
     def test_footnote_content_both(self, cleanup_pdfs, tmp_dir):
         """Test 25: Footnote content present in both engine outputs."""
-        md_src = TEST_VAULT / "Trycycle Overview.md"
+        md_src = MAIN_DOC
         import fitz
 
         for engine in ("latex", "typst"):
-            engine_md = os.path.join(tmp_dir, f"Trycycle Overview_{engine}.md")
+            engine_md = os.path.join(tmp_dir, f"{md_src.stem}_{engine}.md")
             shutil.copy2(str(md_src), engine_md)
             engine_pdf = os.path.splitext(engine_md)[0] + ".pdf"
             subprocess.run(
@@ -624,7 +630,9 @@ class TestCrossEngineParity:
             doc = fitz.open(engine_pdf)
             text = "".join(page.get_text() for page in doc)
             doc.close()
-            # Footnote body text should appear somewhere in the PDF
-            assert "strongdm" in text.lower(), (
-                f"Footnote body text 'StrongDM' not found in {engine} output"
+            # Footnote body text should appear somewhere in the PDF. LaTeX
+            # hyphenates over line breaks ("Tas-\nman Sea"), so rejoin first.
+            flat = text.replace("-\n", "").replace("\n", " ").lower()
+            assert "tasman sea" in flat, (
+                f"Footnote body text 'Tasman Sea' not found in {engine} output"
             )
